@@ -49,7 +49,7 @@
       const note = await fetchNoteFromApi(noteEl);
       if (note) {
         if (note.user) {
-          if (note.user.name) displayName = note.user.name;
+          if (note.user.name) displayName = stripCustomEmoji(note.user.name);
           if (note.user.username) {
             // リモートは @user@host 形式
             acct = note.user.host
@@ -95,8 +95,8 @@
     t = t.replace(/[#＃][^\s#＃]+/g, " ");
     // メンション除去 (@user, @user@host)
     t = t.replace(/@[A-Za-z0-9_]+(?:@[A-Za-z0-9.\-]+)?/g, " ");
-    // カスタム絵文字 :name: 除去
-    t = t.replace(/:[A-Za-z0-9_+\-@.]+:/g, " ");
+    // カスタム絵文字 :name: / :name@host: 除去
+    t = stripCustomEmoji(t);
     // MFM 関数 $[...] の外殻記号を緩く除去
     t = t.replace(/\$\[[^\s\]]+\s/g, " ").replace(/\]/g, " ");
     // 連続空白の整理
@@ -105,6 +105,15 @@
     // 先頭行 (改行除去後の最初の意味あるテキスト)
     const line = t.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || t;
     return line.slice(0, 80);
+  }
+
+  // Misskey 独自カスタム絵文字 :name: / :name@host: を除去する
+  function stripCustomEmoji(s) {
+    if (!s) return "";
+    return s
+      .replace(/:[A-Za-z0-9_+\-]+(?:@[A-Za-z0-9.\-]+)?:/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   // Misskey API から files[] を含むノート全体を取得する
