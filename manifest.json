@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Misskey Image Downloader",
+  "short_name": "Misskey-DL",
+  "version": "1.0.0",
+  "description": "Misskey上の画像を右クリックメニューからダウンロードする拡張機能。ファイル名は [ユーザー名(@アカウント名)] タイトル (日付) 形式。",
+  "permissions": [
+    "contextMenus",
+    "downloads",
+    "scripting",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://misskey.io/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://misskey.io/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}
