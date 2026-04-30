@@ -36,23 +36,46 @@
     const imgEl = findImageElement(srcUrl);
     const noteEl = findNoteRoot(imgEl);
 
-    const acct = extractAcct(noteEl);
-    const displayName = extractDisplayName(noteEl, acct);
-    const date = extractDate(noteEl);
-    const title = extractTitle(noteEl);
-
-    // まず API で正確なインデックスを取得し、失敗時は DOM フォールバック
+    // DOM からの取得 (フォールバック用)
+    let acct = extractAcct(noteEl);
+    let displayName = extractDisplayName(noteEl, acct);
+    let date = extractDate(noteEl);
+    let title = extractTitle(noteEl);
     let index = 0;
     let total = 0;
+
+    // API で正確な情報を取得し、得られた項目で上書き
     try {
-      const apiResult = await fetchNoteFilesIndex(noteEl, srcUrl);
-      if (apiResult) {
-        index = apiResult.index;
-        total = apiResult.total;
+      const note = await fetchNoteFromApi(noteEl);
+      if (note) {
+        if (note.user) {
+          if (note.user.name) displayName = note.user.name;
+          if (note.user.username) {
+            // リモートは @user@host 形式
+            acct = note.user.host
+              ? `${note.user.username}@${note.user.host}`
+              : note.user.username;
+          }
+        }
+        if (note.createdAt) {
+          const d = new Date(note.createdAt);
+          if (!isNaN(d.getTime())) date = formatDate(d);
+        }
+        if (typeof note.text === "string" && note.text.trim()) {
+          title = noteTextToTitle(note.text);
+        } else if (typeof note.cw === "string" && note.cw.trim()) {
+          title = noteTextToTitle(note.cw);
+        }
+        const apiIdx = computeFileIndex(note.files, srcUrl);
+        if (apiIdx) {
+          index = apiIdx.index;
+          total = apiIdx.total;
+        }
       }
     } catch (e) {
       console.warn("[Misskey-DL] API 取得失敗:", e);
     }
+
     if (total === 0) {
       const dom = extractImageIndex(noteEl, imgEl);
       index = dom.index;
@@ -62,12 +85,32 @@
     return { displayName, acct, title, date, index, total };
   }
 
-  // Misskey API (/api/notes/show) でノートの files[] を取得し、
-  // クリックされた画像 URL に一致するインデックス (1始まり) を返す。
-  async function fetchNoteFilesIndex(noteEl, srcUrl) {
+  // 本文をファイル名用タイトルに変換: ハッシュタグ/メンション/URL を除去し先頭行を抽出
+  function noteTextToTitle(text) {
+    if (!text) return "";
+    let t = text;
+    // URL 除去
+    t = t.replace(/https?:\/\/\S+/g, " ");
+    // ハッシュタグ除去 (#xxx / ＃xxx)
+    t = t.replace(/[#＃][^\s#＃]+/g, " ");
+    // メンション除去 (@user, @user@host)
+    t = t.replace(/@[A-Za-z0-9_]+(?:@[A-Za-z0-9.\-]+)?/g, " ");
+    // カスタム絵文字 :name: 除去
+    t = t.replace(/:[A-Za-z0-9_+\-@.]+:/g, " ");
+    // MFM 関数 $[...] の外殻記号を緩く除去
+    t = t.replace(/\$\[[^\s\]]+\s/g, " ").replace(/\]/g, " ");
+    // 連続空白の整理
+    t = t.replace(/\s+/g, " ").trim();
+    if (!t) return "";
+    // 先頭行 (改行除去後の最初の意味あるテキスト)
+    const line = t.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || t;
+    return line.slice(0, 80);
+  }
+
+  // Misskey API から files[] を含むノート全体を取得する
+  async function fetchNoteFromApi(noteEl) {
     const noteId = findNoteId(noteEl);
     if (!noteId) return null;
-
     const res = await fetch("/api/notes/show", {
       method: "POST",
       credentials: "include",
@@ -75,17 +118,17 @@
       body: JSON.stringify({ noteId })
     });
     if (!res.ok) return null;
-    const data = await res.json();
-    const files = Array.isArray(data && data.files) ? data.files : [];
-    if (files.length === 0) return null;
+    return await res.json();
+  }
 
-    // 画像/動画ファイルのみカウント (その他の添付も含める場合は順番がずれるため)
+  // files[] から srcUrl に一致するメディアの index/total を返す
+  function computeFileIndex(files, srcUrl) {
+    if (!Array.isArray(files) || files.length === 0) return null;
     const media = files.filter((f) => {
       const t = (f && f.type) || "";
       return /^image\//.test(t) || /^video\//.test(t);
     });
-
-    // URL マッチング: オリジナル url / thumbnailUrl / プロキシ経由パスの id を含むか
+    if (media.length === 0) return null;
     const idx = media.findIndex((f) => fileMatchesSrc(f, srcUrl));
     if (idx < 0) return { index: 0, total: media.length };
     return { index: idx + 1, total: media.length };
