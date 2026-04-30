@@ -83,9 +83,17 @@ function buildFilename(meta, srcUrl) {
   const acct = sanitize(meta && meta.acct) || "unknown";
   const title = sanitize(meta && meta.title) || "no_title";
   const date = sanitize(meta && meta.date) || "";
+  const total = (meta && Number(meta.total)) || 0;
+  const index = (meta && Number(meta.index)) || 0;
+
+  // 複数画像のとき YYYYMMDD_INDEX 形式 (1始まり)
+  let datePart = "";
+  if (date) {
+    const suffix = total > 1 && index > 0 ? `_${index}` : "";
+    datePart = ` (${date}${suffix})`;
+  }
 
   // [ユーザー名(@アカウント名)] タイトル (日付)
-  const datePart = date ? ` (${date})` : "";
   const base = `[${displayName}(@${acct})] ${title}${datePart}`;
 
   // 念のためフルパス区切りを除去

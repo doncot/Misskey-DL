@@ -18,19 +18,21 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || msg.type !== "MISSKEY_DL_GET_NOTE_META") return;
-    try {
-      const meta = collectMeta(msg.srcUrl);
-      sendResponse(meta);
-    } catch (e) {
-      console.warn("[Misskey-DL] メタ取得失敗:", e);
-      sendResponse(null);
-    }
-    return true;
+    (async () => {
+      try {
+        const meta = await collectMeta(msg.srcUrl);
+        sendResponse(meta);
+      } catch (e) {
+        console.warn("[Misskey-DL] メタ取得失敗:", e);
+        sendResponse(null);
+      }
+    })();
+    return true; // 非同期応答
   });
 
   // ----------------- メタ情報収集 -----------------
 
-  function collectMeta(srcUrl) {
+  async function collectMeta(srcUrl) {
     const imgEl = findImageElement(srcUrl);
     const noteEl = findNoteRoot(imgEl);
 
@@ -39,7 +41,199 @@
     const date = extractDate(noteEl);
     const title = extractTitle(noteEl);
 
-    return { displayName, acct, title, date };
+    // まず API で正確なインデックスを取得し、失敗時は DOM フォールバック
+    let index = 0;
+    let total = 0;
+    try {
+      const apiResult = await fetchNoteFilesIndex(noteEl, srcUrl);
+      if (apiResult) {
+        index = apiResult.index;
+        total = apiResult.total;
+      }
+    } catch (e) {
+      console.warn("[Misskey-DL] API 取得失敗:", e);
+    }
+    if (total === 0) {
+      const dom = extractImageIndex(noteEl, imgEl);
+      index = dom.index;
+      total = dom.total;
+    }
+
+    return { displayName, acct, title, date, index, total };
+  }
+
+  // Misskey API (/api/notes/show) でノートの files[] を取得し、
+  // クリックされた画像 URL に一致するインデックス (1始まり) を返す。
+  async function fetchNoteFilesIndex(noteEl, srcUrl) {
+    const noteId = findNoteId(noteEl);
+    if (!noteId) return null;
+
+    const res = await fetch("/api/notes/show", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ noteId })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const files = Array.isArray(data && data.files) ? data.files : [];
+    if (files.length === 0) return null;
+
+    // 画像/動画ファイルのみカウント (その他の添付も含める場合は順番がずれるため)
+    const media = files.filter((f) => {
+      const t = (f && f.type) || "";
+      return /^image\//.test(t) || /^video\//.test(t);
+    });
+
+    // URL マッチング: オリジナル url / thumbnailUrl / プロキシ経由パスの id を含むか
+    const idx = media.findIndex((f) => fileMatchesSrc(f, srcUrl));
+    if (idx < 0) return { index: 0, total: media.length };
+    return { index: idx + 1, total: media.length };
+  }
+
+  function fileMatchesSrc(file, srcUrl) {
+    if (!file || !srcUrl) return false;
+    const candidates = [file.url, file.thumbnailUrl, file.webpublicUrl].filter(Boolean);
+    for (const c of candidates) {
+      if (c === srcUrl) return true;
+      // プロキシ越しにも対応: src に file.url がエンコードされて含まれるケース
+      try {
+        const enc = encodeURIComponent(c);
+        if (srcUrl.includes(enc)) return true;
+      } catch {}
+    }
+    // ファイル id マッチも試す
+    if (file.id && srcUrl.includes(file.id)) return true;
+    return false;
+  }
+
+  // クリックされたノートの ID を DOM から探す。
+  // 1) 単独ページ: location.pathname が /notes/{id}
+  // 2) タイムライン: noteEl 内の a[href*="/notes/"] から取得
+  function findNoteId(noteEl) {
+    const m1 = location.pathname.match(/^\/notes\/([A-Za-z0-9]+)/);
+    if (noteEl && noteEl === document.body) {
+      // body スコープは単独ページだけ id 使用
+      if (m1) return m1[1];
+    }
+    if (noteEl) {
+      const a = noteEl.querySelector('a[href*="/notes/"]');
+      if (a) {
+        const href = a.getAttribute("href") || "";
+        const m2 = href.match(/\/notes\/([A-Za-z0-9]+)/);
+        if (m2) return m2[1];
+      }
+    }
+    if (m1) return m1[1];
+    return null;
+  }
+
+  // ノート内の添付画像群における対象画像の位置 (1始まり) と総数を返す。
+  // クリックされた画像の「タイル要素」を特定し、その兄弟タイル数で順番を決める。
+  // Misskey のギャラリーは flex/grid コンテナ直下に各メディアタイルが並ぶ。
+  function extractImageIndex(noteEl, imgEl) {
+    if (!noteEl || !imgEl) return { index: 0, total: 0 };
+
+    const tileInfo = findTileAndContainer(noteEl, imgEl);
+    if (tileInfo) {
+      const { container, tile } = tileInfo;
+      const siblings = Array.from(container.children).filter((c) => {
+        // 同じ階層で img を含むタイルだけを対象とする
+        const inner = c.querySelector ? c.querySelector("img") : null;
+        if (!inner) return false;
+        if (!isMediaImage(inner, noteEl)) return false;
+        return true;
+      });
+      const idx = siblings.indexOf(tile);
+      if (idx >= 0) {
+        return { index: idx + 1, total: siblings.length };
+      }
+    }
+
+    // フォールバック: 旧来のスキャン方式
+    const all = noteEl.querySelectorAll("img");
+    const media = [];
+    const seenSrc = new Set();
+    for (const img of all) {
+      if (!isMediaImage(img, noteEl)) continue;
+      const key = img.currentSrc || img.src || "";
+      if (key && seenSrc.has(key)) {
+        if (img !== imgEl) continue;
+      }
+      if (key) seenSrc.add(key);
+      media.push(img);
+    }
+    const idx = media.indexOf(imgEl);
+    return { index: idx >= 0 ? idx + 1 : 0, total: media.length };
+  }
+
+  // クリックされた img を含む「タイル要素」と、それを直接の子として持つ「ギャラリーコンテナ」を返す。
+  // ギャラリーコンテナとは、同じ親に img を含む兄弟が複数並んでいる、もしくは
+  // クリックされた img を含む唯一のメディアタイルを持つ最も近い祖先。
+  function findTileAndContainer(noteEl, imgEl) {
+    let tile = imgEl;
+    while (tile && tile.parentElement && tile.parentElement !== noteEl) {
+      const parent = tile.parentElement;
+      // 親がヘッダー / 別ノートを含む領域に入ったら打ち切り
+      if (parent.tagName === "HEADER") break;
+
+      // 親の子のうち img を含む兄弟が複数あるなら、ここがギャラリー
+      const siblingsWithImg = Array.from(parent.children).filter((c) => {
+        if (!c.querySelector) return false;
+        const inner = c.querySelector("img");
+        return inner && isMediaImage(inner, noteEl);
+      });
+      if (siblingsWithImg.length >= 2 && siblingsWithImg.includes(tile)) {
+        return { container: parent, tile };
+      }
+      tile = parent;
+    }
+    // 兄弟が無い = 単独画像。img の最寄りの「メディアラッパー」を返す。
+    let single = imgEl.parentElement;
+    if (single) {
+      return { container: single.parentElement || single, tile: single };
+    }
+    return null;
+  }
+
+  function isMediaImage(img, noteEl) {
+    // ヘッダー / アバター
+    if (img.closest("header")) return false;
+    if (img.closest('a[href^="/@"]')) return false;
+    // ボタン (リアクション等)
+    if (img.closest("button")) return false;
+    // 引用RNなど別ノート内
+    const ownerArticle = img.closest("article");
+    if (ownerArticle && noteEl && ownerArticle !== noteEl && noteEl.contains(ownerArticle)) {
+      return false;
+    }
+    // 絵文字 (alt が :name: 形式)
+    const alt = img.getAttribute("alt") || "";
+    if (/^:[^:]+:$/.test(alt)) return false;
+    // 極小装飾
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    if (w > 0 && h > 0 && w < 24 && h < 24) return false;
+    // 非表示要素 (センシティブカバー、ブラーハッシュ予備など)
+    if (!isVisible(img)) return false;
+    return true;
+  }
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    // offsetParent が null ならツリーから display:none
+    if (el.offsetParent === null) {
+      // position:fixed の場合は offsetParent が null になり得るので確認
+      const cs = window.getComputedStyle(el);
+      if (cs.position !== "fixed") return false;
+    }
+    const cs = window.getComputedStyle(el);
+    if (cs.display === "none") return false;
+    if (cs.visibility === "hidden" || cs.visibility === "collapse") return false;
+    if (parseFloat(cs.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return false;
+    return true;
   }
 
   function findImageElement(srcUrl) {
