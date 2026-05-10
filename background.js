@@ -48,6 +48,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const filename = buildFilename(meta, downloadUrl);
 
   try {
+    console.log("[Misskey-DL] ダウンロードURL:", downloadUrl);
     await chrome.downloads.download({
       url: downloadUrl,
       filename,
