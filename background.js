@@ -44,11 +44,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     console.warn("[Misskey-DL] content script 通信失敗:", e);
   }
 
-  const filename = buildFilename(meta, info.srcUrl);
+  const downloadUrl = (meta && meta.downloadUrl) || info.srcUrl;
+  const filename = buildFilename(meta, downloadUrl);
 
   try {
     await chrome.downloads.download({
-      url: info.srcUrl,
+      url: downloadUrl,
       filename,
       saveAs: false
     });

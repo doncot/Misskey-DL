@@ -43,6 +43,7 @@
     let title = extractTitle(noteEl);
     let index = 0;
     let total = 0;
+    let downloadUrl = srcUrl;
 
     // API で正確な情報を取得し、得られた項目で上書き
     try {
@@ -70,6 +71,9 @@
         if (apiIdx) {
           index = apiIdx.index;
           total = apiIdx.total;
+          if (apiIdx.file && apiIdx.file.url) {
+            downloadUrl = apiIdx.file.url;
+          }
         }
       }
     } catch (e) {
@@ -82,7 +86,7 @@
       total = dom.total;
     }
 
-    return { displayName, acct, title, date, index, total };
+    return { displayName, acct, title, date, index, total, downloadUrl };
   }
 
   // 本文をファイル名用タイトルに変換: ハッシュタグ/メンション/URL を除去し先頭行を抽出
@@ -139,8 +143,8 @@
     });
     if (media.length === 0) return null;
     const idx = media.findIndex((f) => fileMatchesSrc(f, srcUrl));
-    if (idx < 0) return { index: 0, total: media.length };
-    return { index: idx + 1, total: media.length };
+    if (idx < 0) return { index: 0, total: media.length, file: null };
+    return { index: idx + 1, total: media.length, file: media[idx] };
   }
 
   function fileMatchesSrc(file, srcUrl) {
