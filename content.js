@@ -12,6 +12,9 @@
     "contextmenu",
     (ev) => {
       lastContextTarget = ev.target;
+      if (!ev.shiftKey && ev.target.matches?.("img[data-marker]")) {
+        ev.stopPropagation();
+      }
     },
     true
   );
